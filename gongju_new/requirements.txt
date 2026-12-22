@@ -1,0 +1,12 @@
+streamlit
+pandas
+numpy
+requests
+beautifulsoup4
+Pillow
+openpyxl
+XlsxWriter
+xlrd
+lxml
+html5lib
+python-docx
