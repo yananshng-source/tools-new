@@ -7,6 +7,17 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 # ================== 工具函数 ==================
+def normalize_level(val):
+    if pd.isna(val):
+        return val
+    s = str(val).strip()
+    if s == '专科' or s == '2':
+        return '专科(高职)'
+    if s == '本科(普通)' or s == '1':
+        return '本科(普通)'
+    if s == '本科(职业)' or s == '3':
+        return '本科(职业)'
+    return s
 
 def clean_code(val):
     """去掉 ^ 并保持文本格式"""
