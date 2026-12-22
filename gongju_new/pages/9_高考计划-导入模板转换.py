@@ -201,7 +201,7 @@ def process_data(df):
         major = row.get(col_major, '') if col_major else ''
         direction = row.get(col_direction, '') if col_direction else ''
         remark = row.get(col_remark, '') if col_remark else ''
-        level = row.get(col_level, '') if col_level else ''
+        level = normalize_level(row.get(col_level, '')) if col_level else ''
         category = row.get(col_category, '') if col_category else ''
         batch = row.get(col_batch, '') if col_batch else ''
         enroll_type = row.get(col_enroll_type, '') if col_enroll_type else ''
