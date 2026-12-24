@@ -212,6 +212,22 @@ def apply_type_rules(data, art_majors):
 
     return data
 
+def clear_inconsistent_group_types(data):
+    """
+    有专业组代码时：同一【学校名称 + 省份 + 招生科类 + 招生批次 + 专业组代码 + 招生代码】下，
+    若招生类型不一致（出现两种及以上取值，或有的有值、有的为空），
+    则将该组所有行的招生类型置空，避免聚合后同一组被拆成多条院校分。
+    """
+    data = data.copy()
+    keys = ['学校名称', '省份', '招生科类', '招生批次', '专业组代码', '招生代码']
+    sub = data[data['专业组代码'] != '']
+    for _, g in sub.groupby(keys, dropna=False):
+        types = {s(v) for v in g['招生类型']}
+        if len(types) > 1:
+            data.loc[g.index, '招生类型'] = ''
+    return data
+
+
 def aggregate(data):
     group_keys = ['学校名称', '省份', '招生科类', '招生批次',
                   '一级层次', '招生类型', '专业组代码', '招生代码']
@@ -299,6 +315,7 @@ def process(file_bytes, sheet_name, art_majors):
     df, year = read_input(file_bytes, sheet_name)
     data = normalize(df)
     data = apply_type_rules(data, art_majors)
+    data = clear_inconsistent_group_types(data)
     rows = aggregate(data)
     rows, dropped = split_nursing_on_output(rows)
     return rows, dropped, year
