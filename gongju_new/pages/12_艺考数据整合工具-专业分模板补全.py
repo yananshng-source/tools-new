@@ -123,12 +123,15 @@ def convert_xk_requirement(raw):
 
 # ======================== 核心业务逻辑类 ========================
 class ArtDataIntegrator:
-    def __init__(self, major_file, plan_file, score_file, batch_file=None):
-        # 1. 读取基础数据（专业分模板）：第3行是真实表头
+    def __init__(self, major_file, plan_file, score_file, batch_file=None, sheet_name=0):
+        # 1. 读取基础数据（专业分模板）：第3行是真实表头，工作表可由用户选择
         major_file.seek(0)
-        self.df_major_raw = pd.read_excel(major_file, sheet_name='Sheet2', header=None, dtype=str)
-        self.df_major = pd.read_excel(major_file, sheet_name='Sheet2', skiprows=2, dtype=str)
+        self.sheet_name = sheet_name
+        self.df_major_raw = pd.read_excel(major_file, sheet_name=sheet_name, header=None, dtype=str)
+        self.df_major = pd.read_excel(major_file, sheet_name=sheet_name, skiprows=2, dtype=str)
         self.df_major.columns = [str(c).strip() for c in self.df_major.columns]
+        # 从模板第2行（如“招生年份 | 2026”）读取年份，用于新高考省份推导
+        self.template_year = self._read_template_year()
 
         # 2. 读取招生计划
         plan_file.seek(0)
@@ -164,6 +167,23 @@ class ArtDataIntegrator:
         # 统计信息（供前端展示）
         self.match_cat_count = 0   # 专业类别被计划表覆盖的行数
         self.match_xk_count = 0    # 选科要求被计划表覆盖的行数
+
+    def _read_template_year(self):
+        """从模板前两行读取“招生年份”（如第2行 A列=招生年份、B列=2026）"""
+        for r in range(min(2, len(self.df_major_raw))):
+            row = self.df_major_raw.iloc[r].tolist()
+            for c, v in enumerate(row):
+                if pd.notna(v) and '招生年份' in str(v):
+                    # 优先取同一行右边最近的单元格
+                    for nxt in row[c + 1:]:
+                        if pd.notna(nxt) and str(nxt).strip():
+                            return str(nxt).strip()
+                    # 否则取下一行同一列
+                    if r + 1 < len(self.df_major_raw):
+                        v2 = self.df_major_raw.iloc[r + 1, c]
+                        if pd.notna(v2) and str(v2).strip():
+                            return str(v2).strip()
+        return ''
 
     def _clean_str(self, val):
         """通用字符串清洗：去星号、去空格、保留 0"""
@@ -225,8 +245,9 @@ class ArtDataIntegrator:
         self.df_batch_rules['专业层次'] = self.df_batch_rules['专业层次'].fillna('').apply(self._clean_str)
         self.df_batch_rules['招生批次'] = self.df_batch_rules['招生批次'].fillna('').apply(self._clean_str)
 
-        # --- 模板中可能不存在/需要补齐的列：招生年份、首选科目、次选科目、选科要求 ---
-        for col in ['招生年份', '首选科目', '次选科目', '选科要求']:
+        # --- 模板中可能不存在/需要补齐的列：首选科目、次选科目、选科要求 ---
+        # 注意：不新增“招生年份”列，年份来自模板第2行，避免导出时多出一列
+        for col in ['首选科目', '次选科目', '选科要求']:
             if col not in self.df_major.columns:
                 self.df_major[col] = ""
 
@@ -236,11 +257,10 @@ class ArtDataIntegrator:
         self.df_major['学校名称'] = self.df_major['学校名称'].apply(self._clean_str)
         self.df_major['专业类别'] = self.df_major['专业类别'].apply(self._clean_str)
         self.df_major['专业备注（选填）'] = self.df_major['专业备注（选填）'].fillna('').apply(self._clean_str)
-        self.df_major['招生年份'] = self.df_major['招生年份'].fillna('').apply(self._clean_str)
 
         # 规则1+3：结合【招生年份】按省份推导招生类别（物理类/历史类/综合/不分科类/文科/理科）
         self.df_major['招生类别'] = self.df_major.apply(
-            lambda row: self._determine_category(row['省份'], row['招生类别'], row['招生年份']),
+            lambda row: self._determine_category(row['省份'], row['招生类别'], self.template_year),
             axis=1
         )
 
@@ -433,7 +453,8 @@ class ArtDataIntegrator:
         output = io.BytesIO()
         wb = Workbook()
         ws = wb.active
-        ws.title = "Sheet2"
+        # 导出 sheet 名跟随用户所选（默认 Sheet2）
+        ws.title = self.sheet_name if isinstance(self.sheet_name, str) and self.sheet_name.strip() else "Sheet2"
 
         for r_idx in range(2):
             row_data = self.df_major_raw.iloc[r_idx]
@@ -480,13 +501,27 @@ with col2:
 with col3:
     file_score = st.file_uploader("上传【院校分表】", type=['xlsx', 'xls'], key="score")
 
+# 专业分模板的工作表选择（默认优先 Sheet2）
+major_sheet = None
+if file_major is not None:
+    try:
+        file_major.seek(0)
+        sheet_names = pd.ExcelFile(file_major).sheet_names
+        default_idx = sheet_names.index('Sheet2') if 'Sheet2' in sheet_names else 0
+        major_sheet = st.selectbox("📄 选择【专业分导入模板】的工作表（Sheet）", sheet_names,
+                                   index=default_idx, key="major_sheet")
+    except Exception as e:
+        st.error(f"读取模板工作表列表失败：{e}")
+
 file_batch = st.file_uploader("上传【批次表】(选填，批量修改批次规则用)", type=['xlsx', 'xls'], key="batch")
 
 if st.button("🚀 开始处理", type="primary", use_container_width=True):
     if file_major and file_plan and file_score:
         try:
             with st.spinner("正在按规则进行多表匹配与推导..."):
-                integrator = ArtDataIntegrator(file_major, file_plan, file_score, batch_file=file_batch)
+                integrator = ArtDataIntegrator(file_major, file_plan, file_score,
+                                               batch_file=file_batch,
+                                               sheet_name=major_sheet if major_sheet is not None else 0)
 
                 if integrator.major_major_col is None:
                     st.warning("⚠️ 模板中未找到【专业名称/专业】列，专业类别与选科要求将保持模板原样！")
