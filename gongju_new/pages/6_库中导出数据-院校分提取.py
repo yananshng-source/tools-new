@@ -7,7 +7,7 @@ import streamlit as st
 from io import BytesIO
 from collections import defaultdict
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment, Font, PatternFill
 
 
 # ============================================================
@@ -42,6 +42,10 @@ OUT_HEADERS = [
 
 # 表头索引
 IDX = {name: i for i, name in enumerate(OUT_HEADERS)}
+
+# 导出前重复性校验字段（仅检查有专业组代码的行）
+DUP_CHECK_KEYS = ['学校名称', '省份', '层次', '招生类别', '招生批次', '专业组代码', '院校招生代码']
+DUP_FILL = PatternFill(start_color='FFFF00', end_color='FFFF00', fill_type='solid')
 
 # 省控线批次置空关键词
 SPECIAL_BATCH_KEYS = ['提前', '高校', '地方', '国家']
@@ -446,6 +450,29 @@ def process(file_bytes, sheet_name, art_majors):
 # 输出 Excel
 # ============================================================
 
+def find_duplicate_rows(rows):
+    """
+    导出前重复性校验：按【学校名称 + 省份 + 层次 + 招生类别 + 招生批次 + 专业组代码 + 院校招生代码】
+    检查重复，只看有专业组代码的行。
+    返回 (重复行在 rows 中的下标集合, 重复组数)
+    """
+    k_zyz = IDX['专业组代码']
+    groups = defaultdict(list)
+    for i, r in enumerate(rows):
+        if s(r[k_zyz]) == '':
+            continue
+        key = tuple(s(r[IDX[c]]) for c in DUP_CHECK_KEYS)
+        groups[key].append(i)
+
+    dup_idx = set()
+    dup_groups = 0
+    for idxs in groups.values():
+        if len(idxs) > 1:
+            dup_idx.update(idxs)
+            dup_groups += 1
+    return dup_idx, dup_groups
+
+
 def _write_header(ws, row_idx=1, bold=True):
     for j, h in enumerate(OUT_HEADERS, start=1):
         c = ws.cell(row=row_idx, column=j, value=h)
@@ -454,7 +481,7 @@ def _write_header(ws, row_idx=1, bold=True):
         c.alignment = Alignment(horizontal='center', vertical='center')
 
 
-def _write_data_row(ws, row_idx, row_data):
+def _write_data_row(ws, row_idx, row_data, fill=None):
     """写入一行数据，处理数字格式和文本格式"""
     for j, v in enumerate(row_data, start=1):
         c = ws.cell(row=row_idx, column=j, value=v)
@@ -465,6 +492,8 @@ def _write_data_row(ws, row_idx, row_data):
         # 只有真正带小数的浮点数才应用 0.##；整数用默认格式
         elif isinstance(v, float) and v != int(v):
             c.number_format = '0.##'
+        if fill is not None:
+            c.fill = fill
 
 
 def build_output(rows, dropped, year):
@@ -490,9 +519,10 @@ def build_output(rows, dropped, year):
     # 第3行：表头
     _write_header(ws, row_idx=3)
 
-    # 数据行
+    # 数据行（重复行标黄）
+    dup_idx, _ = find_duplicate_rows(rows)
     for i, r in enumerate(rows, start=4):
-        _write_data_row(ws, i, r)
+        _write_data_row(ws, i, r, fill=DUP_FILL if (i - 4) in dup_idx else None)
 
     # 列宽
     for j in range(1, n_cols + 1):
@@ -584,6 +614,18 @@ if uploaded is not None:
                 f'输出 {len(rows)} 条记录；'
                 f'另有 {len(dropped)} 条护理类数据被删除（见 Sheet2）'
             )
+
+            dup_idx, dup_groups = find_duplicate_rows(rows)
+            if dup_groups:
+                st.warning(
+                    f'⚠️ 检测到 **{dup_groups} 组重复**（共 {len(dup_idx)} 条记录，按'
+                    f'学校+省份+层次+科类+批次+专业组代码+招生代码），已在导出 Excel 中**标黄**'
+                )
+                with st.expander('查看重复明细', expanded=False):
+                    st.dataframe(
+                        pd.DataFrame([r for i, r in enumerate(rows) if i in dup_idx], columns=OUT_HEADERS),
+                        use_container_width=True,
+                    )
 
             # 主表预览
             preview = pd.DataFrame(rows, columns=OUT_HEADERS)
