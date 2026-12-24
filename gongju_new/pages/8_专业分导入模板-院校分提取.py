@@ -5,7 +5,7 @@ import streamlit as st
 from io import BytesIO
 from collections import defaultdict
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment, Font, PatternFill
 
 # ============================================================
 # 常量定义
@@ -38,6 +38,10 @@ OUT_HEADERS = [
 
 IDX = {name: i for i, name in enumerate(OUT_HEADERS)}
 SPECIAL_BATCH_KEYS = ['提前', '高校', '地方', '国家']
+
+# 导出前重复性校验字段（仅检查有专业组代码的行）
+DUP_CHECK_KEYS = ['学校名称', '省份', '层次', '招生类别', '招生批次', '专业组代码', '院校招生代码']
+DUP_FILL = PatternFill(start_color='FFFF00', end_color='FFFF00', fill_type='solid')
 
 NURSING_KEYWORD = '护理'
 NURSING_TYPE = '护理类'
@@ -212,22 +216,6 @@ def apply_type_rules(data, art_majors):
 
     return data
 
-def clear_inconsistent_group_types(data):
-    """
-    有专业组代码时：同一【学校名称 + 省份 + 招生科类 + 招生批次 + 专业组代码 + 招生代码】下，
-    若招生类型不一致（出现两种及以上取值，或有的有值、有的为空），
-    则将该组所有行的招生类型置空，避免聚合后同一组被拆成多条院校分。
-    """
-    data = data.copy()
-    keys = ['学校名称', '省份', '招生科类', '招生批次', '专业组代码', '招生代码']
-    sub = data[data['专业组代码'] != '']
-    for _, g in sub.groupby(keys, dropna=False):
-        types = {s(v) for v in g['招生类型']}
-        if len(types) > 1:
-            data.loc[g.index, '招生类型'] = ''
-    return data
-
-
 def aggregate(data):
     group_keys = ['学校名称', '省份', '招生科类', '招生批次',
                   '一级层次', '招生类型', '专业组代码', '招生代码']
@@ -315,7 +303,6 @@ def process(file_bytes, sheet_name, art_majors):
     df, year = read_input(file_bytes, sheet_name)
     data = normalize(df)
     data = apply_type_rules(data, art_majors)
-    data = clear_inconsistent_group_types(data)
     rows = aggregate(data)
     rows, dropped = split_nursing_on_output(rows)
     return rows, dropped, year
@@ -324,6 +311,29 @@ def process(file_bytes, sheet_name, art_majors):
 # ============================================================
 # 输出 Excel 构建
 # ============================================================
+
+def find_duplicate_rows(rows):
+    """
+    导出前重复性校验：按【学校名称 + 省份 + 层次 + 招生类别 + 招生批次 + 专业组代码 + 院校招生代码】
+    检查重复，只看有专业组代码的行。
+    返回 (重复行在 rows 中的下标集合, 重复组数)
+    """
+    k_zyz = IDX['专业组代码']
+    groups = defaultdict(list)
+    for i, r in enumerate(rows):
+        if s(r[k_zyz]) == '':
+            continue
+        key = tuple(s(r[IDX[c]]) for c in DUP_CHECK_KEYS)
+        groups[key].append(i)
+
+    dup_idx = set()
+    dup_groups = 0
+    for idxs in groups.values():
+        if len(idxs) > 1:
+            dup_idx.update(idxs)
+            dup_groups += 1
+    return dup_idx, dup_groups
+
 
 def _write_header(ws, row_idx=1, bold=True):
     for j, h in enumerate(OUT_HEADERS, start=1):
@@ -352,8 +362,10 @@ def build_output(rows, dropped, year):
 
     _write_header(ws, row_idx=3)
     zcode_col_idx = IDX['院校招生代码'] + 1
+    dup_idx, _ = find_duplicate_rows(rows)
 
     for i, r in enumerate(rows, start=4):
+        is_dup = (i - 4) in dup_idx
         for j, v in enumerate(r, start=1):
             c = ws.cell(row=i, column=j, value=v)
             if isinstance(v, float) and v != int(v):
@@ -361,6 +373,8 @@ def build_output(rows, dropped, year):
             if j == zcode_col_idx and v not in (None, ''):
                 c.value = str(v)
                 c.number_format = '@'
+            if is_dup:
+                c.fill = DUP_FILL
 
     for j in range(1, n_cols + 1):
         ws.column_dimensions[ws.cell(row=3, column=j).column_letter].width = 14
@@ -439,6 +453,18 @@ if uploaded is not None:
                 rows, dropped, year = process(file_bytes, selected_sheet, st.session_state.art_majors)
 
             st.success(f'处理完成：招生年 {year}，输出 {len(rows)} 条记录；另有 {len(dropped)} 条护理类数据被删除')
+
+            dup_idx, dup_groups = find_duplicate_rows(rows)
+            if dup_groups:
+                st.warning(
+                    f'⚠️ 检测到 **{dup_groups} 组重复**（共 {len(dup_idx)} 条记录，按'
+                    f'学校+省份+层次+科类+批次+专业组代码+招生代码），已在导出 Excel 中**标黄**'
+                )
+                with st.expander('查看重复明细', expanded=False):
+                    st.dataframe(
+                        pd.DataFrame([r for i, r in enumerate(rows) if i in dup_idx], columns=OUT_HEADERS),
+                        use_container_width=True,
+                    )
 
             preview = pd.DataFrame(rows, columns=OUT_HEADERS)
             st.subheader('输出数据预览（Sheet1）')
